@@ -15,7 +15,7 @@ with open_file_to_read(args.identifier_file) as f:
     for line in f.readlines():
         identifiers.append(line.strip())
 
-seqs = read_fasta_as_dict(args.fasta_file)
+seqs = read_fasta_as_dict(args.fasta_file, preserve_full_accession=True)
 
 if args.prefix_with_underscore:
     new_seqs = {}
