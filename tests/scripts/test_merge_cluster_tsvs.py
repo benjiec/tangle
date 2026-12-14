@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -7,8 +8,10 @@ import unittest
 from tangle.region_accession import format_region_accession, parse_protein_accession
 
 
-SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "merge-cluster-tsvs.py"
+SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 HEADER = "Cluster Repr\tCluster Member"
+DOMAIN_HEADER = f"{HEADER}\tProtein Accession"
+TYPED_DOMAIN_HEADER = f"{DOMAIN_HEADER}\tDomain Type"
 
 
 class TestRegionAccessions(unittest.TestCase):
@@ -32,7 +35,7 @@ class TestRegionAccessions(unittest.TestCase):
                 parse_protein_accession(identifier)
 
 
-class TestMergeClusterTsvs(unittest.TestCase):
+class TestDomainClusterTsvs(unittest.TestCase):
     def setUp(self):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -46,15 +49,66 @@ class TestMergeClusterTsvs(unittest.TestCase):
 
     def merge(self, *inputs, output=None):
         return subprocess.run(
-            [sys.executable, SCRIPT, "--output", output or self.output, *inputs],
+            [sys.executable, SCRIPTS / "merge-cluster-tsvs.py", "--output", output or self.output, *inputs],
             capture_output=True, text=True, check=False,
         )
+
+    def create(self, *args):
+        return subprocess.run(
+            [sys.executable, SCRIPTS / "create-domain-cluster-tsv.py", "--domain", "DD", *args],
+            capture_output=True, text=True, check=False,
+        )
+
+    def test_create_from_headerless_rows(self):
+        first = "rep\tXP_015769700.1_PF00531_1_1"
+        last = "rep\tprotein_with_underscores_PF00531.10_1_2_domain_2"
+        source = self.input("raw.tsv", f"{first}\r\n{first}\r\n{last}")
+        result = self.create(source, self.output)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            self.output.read_text(),
+            f"{TYPED_DOMAIN_HEADER}\n{first}\tXP_015769700.1\tDD\n{first}\tXP_015769700.1\tDD\n"
+            f"{last}\tprotein_with_underscores\tDD\n",
+        )
+
+    def test_create_from_empty_input(self):
+        result = self.create(self.input("empty.tsv", ""), self.output)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.output.read_text(), f"{TYPED_DOMAIN_HEADER}\n")
+
+    def test_create_rejects_invalid_rows_and_preserves_output(self):
+        for bad_row in ("", "rep", "rep\tp_PF00531_1_1\textra", "\tp_PF00531_1_1", "rep\t", "rep\tp"):
+            with self.subTest(bad_row=bad_row):
+                source = self.input("raw.tsv", f"rep\tp_PF00531_1_1\n{bad_row}\n")
+                self.output.write_text("existing output")
+                result = self.create(source, self.output)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"{source}:2:", result.stderr)
+                self.assertEqual(self.output.read_text(), "existing output")
+                self.assertEqual(set(self.root.iterdir()), {source, self.output})
+
+    def test_create_rejects_header_and_input_alias(self):
+        legacy = self.input("legacy.tsv", f"{HEADER}\n")
+        result = self.create(legacy, self.output)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"{legacy}:1:", result.stderr)
+        self.assertFalse(self.output.exists())
+
+        raw = self.input("raw.tsv", "rep\tp_PF00531_1_1\n")
+        alias = self.root / "alias.tsv"
+        os.link(raw, alias)
+        for output in (raw, alias):
+            with self.subTest(output=output):
+                result = self.create(raw, output)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("output refers to input file", result.stderr)
+                self.assertEqual(raw.read_text(), "rep\tp_PF00531_1_1\n")
 
     def test_combines_inputs_in_order(self):
         row = "repr\tp_a_b_c_PF00531_1_1"
         first = self.input("first.tsv", f"{HEADER}\r\n{row}\r\n{row}\r\n")
         empty = self.input("empty.tsv", HEADER)
-        second = self.input("second.tsv", f"{HEADER}\nrepr\tother_PF00531_1_2_domain_2")
+        second = self.input("second.tsv", f"{DOMAIN_HEADER}\nrepr\tother_PF00531_1_2_domain_2\tother")
         result = self.merge(first, empty, second)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(
@@ -62,6 +116,17 @@ class TestMergeClusterTsvs(unittest.TestCase):
             f"{HEADER}\tProtein Accession\n{row}\tp_a_b_c\n{row}\tp_a_b_c\n"
             "repr\tother_PF00531_1_2_domain_2\tother\n",
         )
+
+    def test_invalid_annotated_rows_leave_output_intact(self):
+        member = "r\tp_PF00531_1_1"
+        for row in (member, f"{member}\t", f"{member}\twrong", f"{member}\tp\textra"):
+            with self.subTest(row=row):
+                source = self.input("annotated.tsv", f"{DOMAIN_HEADER}\n{row}\n")
+                self.output.write_text("existing output")
+                result = self.merge(source)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"{source}:2:", result.stderr)
+                self.assertEqual(self.output.read_text(), "existing output")
 
     def test_invalid_later_input_leaves_output_intact(self):
         first = self.input("first.tsv", f"{HEADER}\nr\tp_PF00531_1_1\n")
@@ -88,10 +153,11 @@ class TestMergeClusterTsvs(unittest.TestCase):
 
     def test_compares_sequences_by_cluster_and_member(self):
         a, b, c = (f"{name}_PF00531_1_1" for name in "abc")
-        table = self.input("clusters.tsv", f"{HEADER}\n{a}\t{a}\n{a}\t{c}\n{b}\t{c}\n")
+        legacy = self.input("legacy.tsv", f"{HEADER}\n{a}\t{a}\n")
+        annotated = self.input("annotated.tsv", f"{DOMAIN_HEADER}\n{a}\t{c}\tc\n{b}\t{c}\tc\n")
         first = self.input("first.fasta", f">{a}\n>{c}\nABCD\n>{a}\nAB\nCD\n")
         second = self.input("second.fasta", f">{b}\n>{b}\nABCd\n>{c}\nABCD\n")
-        result = self.merge(table, "--cluster-fasta", first, second, first)
+        result = self.merge(legacy, annotated, "--cluster-fasta", first, second, first)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(
             self.output.read_text(),

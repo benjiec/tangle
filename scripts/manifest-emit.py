@@ -1,6 +1,5 @@
 import argparse
 import csv
-from pathlib import Path
 
 from tangle import open_file_to_read
 from tangle.defaults import Defaults
@@ -27,22 +26,15 @@ def matching_rows(rows, fasta_ids):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Subset the area sequence manifest by FASTA ID.")
+    parser = argparse.ArgumentParser(description="Write matching area sequence manifest rows to stdout.")
     parser.add_argument("fasta", help="Input FASTA with accession or database|accession IDs")
-    parser.add_argument("--output", required=True, help="Output manifest (.tsv or .tsv.gz)")
     args = parser.parse_args()
 
     manifest_path = Defaults.area_sequence_manifest_tsv()
-    output_path = Path(args.output)
-    if args.output != "-" and output_path.exists():
-        for source in (args.fasta, manifest_path):
-            if source != "-" and output_path.samefile(source):
-                parser.error("--output must differ from both input files")
-
     fasta_ids = set(read_fasta_as_dict(args.fasta))
     with open_file_to_read(manifest_path) as source:
         rows = csv.DictReader(source, delimiter="\t")
-        ManifestTable.write_tsv(args.output, matching_rows(rows, fasta_ids))
+        ManifestTable.write_tsv("-", matching_rows(rows, fasta_ids))
 
 
 if __name__ == "__main__":

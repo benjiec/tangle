@@ -2,12 +2,14 @@
 
 import argparse
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 
-from tangle.region_accession import parse_protein_accession
-
-
-INPUT_HEADER = "Cluster Repr\tCluster Member"
+from tangle.domain_cluster_tsv import (
+    DOMAIN_CLUSTER_HEADER,
+    TYPED_DOMAIN_CLUSTER_HEADER,
+    domain_cluster_rows,
+    read_cluster_header,
+    write_domain_cluster_tsv,
+)
 
 
 def fasta_records(path):
@@ -78,45 +80,37 @@ def merge_cluster_tsvs(inputs, output, cluster_fastas=()):
             if sequences_by_pair.setdefault(pair, sequences) != sequences:
                 raise ValueError(f"{path}:{line_number}: conflicting sequences for cluster pair {pair!r}")
 
-    temporary = None
-    try:
-        with NamedTemporaryFile(
-            mode="w", encoding="utf-8", newline="\n", dir=output.parent, delete=False,
-        ) as stream:
-            temporary = Path(stream.name)
-            header = f"{INPUT_HEADER}\tProtein Accession"
-            if cluster_fastas:
-                header += "\tSame as Cluster Repr\tContained"
-            stream.write(header + "\n")
-            for path in inputs:
-                with path.open(encoding="utf-8") as source:
-                    if source.readline().rstrip("\n") != INPUT_HEADER:
-                        raise ValueError(f"{path}:1: expected header {INPUT_HEADER!r}")
-                    for line_number, line in enumerate(source, 2):
-                        row = line.rstrip("\n")
-                        fields = row.split("\t")
-                        if len(fields) != 2:
-                            raise ValueError(f"{path}:{line_number}: expected two tab-separated columns")
-                        try:
-                            protein = parse_protein_accession(fields[1])
-                        except ValueError as error:
-                            raise ValueError(f"{path}:{line_number}: {error}") from error
-                        result = f"{row}\t{protein}"
-                        if cluster_fastas:
-                            pair = tuple(fields)
-                            if pair not in sequences_by_pair:
-                                raise ValueError(
-                                    f"{path}:{line_number}: missing FASTA sequences for cluster pair {pair!r}"
-                                )
-                            representative, member = sequences_by_pair[pair]
-                            result += "\ttrue" if representative == member else "\tfalse"
-                            contained = representative in member or member in representative
-                            result += "\ttrue" if contained else "\tfalse"
-                        stream.write(result + "\n")
-        temporary.replace(output)
-    finally:
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
+    input_headers = {}
+    for path in inputs:
+        with path.open(encoding="utf-8") as source:
+            input_headers[path] = read_cluster_header(source, path)
+    include_domain_type = TYPED_DOMAIN_CLUSTER_HEADER in input_headers.values()
+
+    def rows():
+        for path in inputs:
+            with path.open(encoding="utf-8") as source:
+                header = read_cluster_header(source, path)
+                if header != input_headers[path]:
+                    raise ValueError(f"{path}:1: cluster header changed during merge")
+                for line_number, row in domain_cluster_rows(source, path, header=header):
+                    if include_domain_type and header != TYPED_DOMAIN_CLUSTER_HEADER:
+                        row += ("",)
+                    if cluster_fastas:
+                        pair = row[:2]
+                        if pair not in sequences_by_pair:
+                            raise ValueError(
+                                f"{path}:{line_number}: missing FASTA sequences for cluster pair {pair!r}"
+                            )
+                        representative, member = sequences_by_pair[pair]
+                        same = "true" if representative == member else "false"
+                        contained = "true" if representative in member or member in representative else "false"
+                        row += (same, contained)
+                    yield row
+
+    header = TYPED_DOMAIN_CLUSTER_HEADER if include_domain_type else DOMAIN_CLUSTER_HEADER
+    if cluster_fastas:
+        header += "\tSame as Cluster Repr\tContained"
+    write_domain_cluster_tsv(output, header, rows())
 
 
 def main(argv=None):

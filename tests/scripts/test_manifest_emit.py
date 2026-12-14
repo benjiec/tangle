@@ -1,5 +1,6 @@
 import csv
 import gzip
+from io import StringIO
 import os
 from pathlib import Path
 import subprocess
@@ -7,7 +8,6 @@ import sys
 from tempfile import TemporaryDirectory
 import unittest
 
-from tangle import open_file_to_read
 from tangle.manifest import ManifestTable
 
 
@@ -23,7 +23,6 @@ class TestManifestEmit(unittest.TestCase):
         self.manifest = root / "areas" / "test-area" / "genomics" / "sequences.tsv"
         self.manifest.parent.mkdir(parents=True)
         self.fasta = root / "input.faa"
-        self.output = root / "subset.tsv"
         self.rows = [
             self.row("001", "db1", sequence_length="007"),
             self.row("other", "db1"),
@@ -44,19 +43,20 @@ class TestManifestEmit(unittest.TestCase):
             **fields,
         )
 
-    def run_script(self, *args):
+    def run_script(self, *args, stdin=None):
+        fasta = self.fasta if stdin is None else "-"
         return subprocess.run(
-            [sys.executable, SCRIPT, self.fasta, *args],
-            env=self.env, capture_output=True, text=True,
+            [sys.executable, SCRIPT, fasta, *args],
+            env=self.env, input=stdin, capture_output=True, text=True,
         )
 
-    def assert_subset(self, expected_rows):
-        result = self.run_script("--output", self.output)
+    def assert_subset(self, expected_rows, *, stdin=None):
+        result = self.run_script(stdin=stdin)
         self.assertEqual(result.returncode, 0, result.stderr)
-        with open_file_to_read(self.output) as source:
-            reader = csv.DictReader(source, delimiter="\t")
-            self.assertEqual(reader.fieldnames, ManifestTable.fieldnames())
-            self.assertEqual(list(reader), expected_rows)
+        self.assertEqual(result.stderr, "")
+        reader = csv.DictReader(StringIO(result.stdout), delimiter="\t")
+        self.assertEqual(reader.fieldnames, ManifestTable.fieldnames())
+        self.assertEqual(list(reader), expected_rows)
 
     def test_bare_ids_keep_all_rows_in_manifest_order(self):
         ManifestTable.write_tsv(str(self.manifest), self.rows)
@@ -85,30 +85,19 @@ class TestManifestEmit(unittest.TestCase):
         self.fasta.write_text(">001\nAC\n")
         self.assert_subset([])
 
-    def test_gzip_input_and_output(self):
+    def test_gzip_inputs_write_plain_tsv_to_stdout(self):
         ManifestTable.write_tsv(f"{self.manifest}.gz", self.rows)
         self.fasta = self.fasta.with_suffix(".faa.gz")
         with gzip.open(self.fasta, "wt") as fasta:
             fasta.write(">db2|001\nAC\n")
-        self.output = self.output.with_suffix(".tsv.gz")
         self.assert_subset([self.rows[2]])
-        with gzip.open(self.output, "rt") as source:
-            self.assertIn("001\tdb2\tprotein", source.read())
 
-    def test_output_is_required(self):
-        result = self.run_script()
-        self.assertEqual(result.returncode, 2)
-        self.assertIn("--output", result.stderr)
-
-    def test_rejects_output_paths_that_alias_either_input(self):
+    def test_fasta_from_stdin(self):
         ManifestTable.write_tsv(str(self.manifest), self.rows)
-        self.fasta.write_text(">001\nAC\n")
-        linked_fasta = self.fasta.with_suffix(".link")
-        os.link(self.fasta, linked_fasta)
-        for output in (self.manifest, linked_fasta):
-            with self.subTest(output=output):
-                original = output.read_bytes()
-                result = self.run_script("--output", output)
-                self.assertEqual(result.returncode, 2)
-                self.assertIn("--output must differ", result.stderr)
-                self.assertEqual(output.read_bytes(), original)
+        self.assert_subset([self.rows[0]], stdin=">db1|001\nAC\n")
+
+    def test_rejects_removed_output_option(self):
+        result = self.run_script("--output", "subset.tsv")
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("unrecognized arguments: --output", result.stderr)
