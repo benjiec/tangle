@@ -1,155 +1,168 @@
-import os
-import sys
-import glob
-import shutil
-import zipfile
-import requests
-from pathlib import Path
 import argparse
+import gzip
+import os
+from pathlib import Path, PurePosixPath
+import shutil
+import sys
+from tempfile import TemporaryDirectory
 import time
+from urllib.parse import quote, unquote, urlsplit, urlunsplit
+import zipfile
+
+import requests
+
 from tangle import open_file_to_read
-from scripts.defaults import Defaults
+from tangle.defaults import Defaults
 
 
-BASE_URL = "https://api.ncbi.nlm.nih.gov/datasets/v2alpha/genome/accession"
-
+BASE_URL = "https://api.ncbi.nlm.nih.gov/datasets/v2/genome/accession"
+FTP_HOST = "ftp.ncbi.nlm.nih.gov"
+REQUEST_TIMEOUT = (10, 60)
+FEATURE_TABLE = "feature_table.txt.gz"
+DATASET_PREFIX = "ncbi_dataset/data/"
+METADATA_FILES = ("assembly_data_report.jsonl", "dataset_catalog.json")
 FILE_TYPE_PATTERNS = {
     "GENOME_FASTA": "genomic.fna",
     "PROT_FASTA": "protein.faa",
-    "GENOME_GFF": "genomic.gff"
+    "GENOME_GFF": "genomic.gff",
+    "RNA_FASTA": "rna.fna",
 }
 
 
-def rename_genomic_file(target_dir: str, new_name: str = "genomic.fna"):
-    base_path = Path(target_dir)
+def is_cached(path):
+    paths = (path,) if path.suffix == ".gz" else (path, path.with_name(path.name + ".gz"))
+    return any(candidate.is_file() and candidate.stat().st_size > 0 for candidate in paths)
 
-    if not base_path.is_dir():
-        raise NotADirectoryError(f"Target path is invalid: {target_dir}")
 
-    # Use a generator to avoid loading entire directory into memory
-    fna_files = base_path.glob("*.fna")
-    
-    try:
-        target_file = next(fna_files)
-    except StopIteration:
-        print(f"No *.fna files found in {target_dir}")
+def download_file(url, destination, *, params=None, missing_ok=False):
+    with requests.get(url, params=params, stream=True, timeout=REQUEST_TIMEOUT) as response:
+        if response.status_code == 404 and missing_ok:
+            return False
+        response.raise_for_status()
+        with destination.open("wb") as stream:
+            for chunk in response.iter_content(chunk_size=1024 * 1024):
+                stream.write(chunk)
+    return True
+
+
+def cache_file(staged, destination):
+    if not is_cached(destination):
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        staged.replace(destination)
+
+
+def stage_dataset(accession, missing, temporary):
+    archive_path = temporary / "dataset.zip"
+    print_status(f"Downloading {accession} ({', '.join(missing)})")
+    download_file(
+        f"{BASE_URL}/{accession}/download",
+        archive_path,
+        params={"include_annotation_type": list(missing)},
+    )
+    prefix = f"{DATASET_PREFIX}{accession}/"
+    staged = {}
+    with zipfile.ZipFile(archive_path) as archive:
+        members = {
+            entry.filename[len(prefix):]: entry
+            for entry in archive.infolist()
+            if entry.filename.startswith(prefix)
+            and "/" not in entry.filename[len(prefix):]
+            and not entry.is_dir()
+        }
+        for kind, filename in missing.items():
+            member = members.get(filename)
+            if member is None and kind == "GENOME_FASTA":
+                genomic = [entry for name, entry in members.items() if name.endswith("_genomic.fna")]
+                if len(genomic) > 1:
+                    raise ValueError(f"{accession}: multiple genomic FASTA files in NCBI package")
+                if genomic:
+                    member = genomic[0]
+            if member is None or member.file_size == 0:
+                print_status(f"{accession}: NCBI package omitted {kind} ({filename})", "WARNING")
+                continue
+            stage_zip_member(archive, member, temporary / filename)
+            staged[filename] = temporary / filename
+
+        for filename in METADATA_FILES:
+            member_name = DATASET_PREFIX + filename
+            if member_name in archive.namelist():
+                stage_zip_member(archive, member_name, temporary / filename)
+    return staged
+
+
+def stage_zip_member(archive, member, destination):
+    with archive.open(member) as source, destination.open("wb") as output:
+        shutil.copyfileobj(source, output)
+
+
+def feature_table_url(accession):
+    with requests.get(
+        f"{BASE_URL}/{accession}/links",
+        params={"assembly_link_types": "FTP_LINK"},
+        timeout=REQUEST_TIMEOUT,
+    ) as response:
+        if response.status_code == 404:
+            return None
+        response.raise_for_status()
+        links = response.json().get("assembly_links", [])
+
+    for link in links:
+        if link.get("accession") != accession or link.get("assembly_link_type") != "FTP_LINK":
+            continue
+        parsed = urlsplit(link.get("resource_link", ""))
+        directory = parsed.path.rstrip("/")
+        basename = unquote(PurePosixPath(directory).name)
+        if (
+            parsed.scheme in ("ftp", "http", "https")
+            and parsed.netloc == FTP_HOST
+            and directory.startswith("/genomes/")
+            and basename.startswith(f"{accession}_")
+        ):
+            filename = quote(f"{basename}_{FEATURE_TABLE}")
+            return urlunsplit(("https", FTP_HOST, f"{directory}/{filename}", "", ""))
+    return None
+
+
+def cache_feature_table(accession, destination, temporary):
+    print_status(f"Looking up {accession} ({FEATURE_TABLE})")
+    url = feature_table_url(accession)
+    staged = temporary / FEATURE_TABLE
+    if url is None or not download_file(url, staged, missing_ok=True):
+        print_status(f"{accession}: NCBI feature table unavailable", "WARNING")
         return
-
-    # Construct new path and execute rename
-    destination = target_file.with_name(new_name)
-    
-    if destination.exists():
-        print(f"Collision detected: {destination} already exists. Aborting.")
-        return
-
-    target_file.rename(destination)
+    with gzip.open(staged, "rb") as stream:
+        if not stream.read(1):
+            raise ValueError(f"{accession}: NCBI feature table is empty")
+        while stream.read(1024 * 1024):
+            pass
+    cache_file(staged, destination)
 
 
 def download_and_extract_by_accession(accession: str, cache_dir: str) -> str:
-    """
-    Downloads and extracts all file types for a given accession to a cache directory.
-    
-    This function implements the same directory structure as scripts/ncbi-download.sh:
-    cache_dir/
-    └── ncbi_dataset/
-        └── data/
-            ├── dataset_catalog.json
-            ├── assembly_data_report.jsonl
-            └── {accession}/
-                ├── genomic.fna (GENOME_FASTA)
-                ├── genomic.gff (GENOME_GFF)
-                └── protein.faa (PROT_FASTA)
-    
-    Args:
-        accession: The NCBI genome accession (e.g., 'GCA_000507305.1')
-        cache_dir: The cache directory that follows the ncbi-downloads structure
-        
-    Returns:
-        Path to the extracted accession directory in the cache
-        
-    Raises:
-        Exception: If download or extraction fails
-    """
-    # Create cache directory structure
-    cache_data_dir = os.path.join(cache_dir, "ncbi_dataset", "data")
-    accession_cache_dir = os.path.join(cache_data_dir, accession)
-    
-    # Check if files already exist in cache
-    if os.path.exists(accession_cache_dir):
-        # Only check if GENOME_FASTA pattern exists - this is the main file we need
-        genome_pattern = FILE_TYPE_PATTERNS["GENOME_FASTA"]
-        genome_files = glob.glob(os.path.join(accession_cache_dir, genome_pattern))
-        if genome_files:
-            return accession_cache_dir
+    """Download missing assembly files and the feature table to the accession cache."""
+    cache_data_dir = Path(cache_dir) / "ncbi_dataset" / "data"
+    accession_dir = cache_data_dir / accession
+    missing = {
+        kind: filename for kind, filename in FILE_TYPE_PATTERNS.items()
+        if not is_cached(accession_dir / filename)
+    }
+    feature_table = accession_dir / FEATURE_TABLE
+    if not missing and is_cached(feature_table):
+        return str(accession_dir)
 
-    # Download all file types by concatenating the keys from the mapping
-    annotation_types = ",".join(FILE_TYPE_PATTERNS.keys())
-    url = f"{BASE_URL}/{accession}/download?include_annotation_type={annotation_types}"
-    
-    # Create temporary directories
-    os.makedirs(cache_dir, exist_ok=True)
-    temp_zip = os.path.join(cache_dir, f"{accession}.zip")
-    temp_extract_dir = os.path.join(cache_dir, accession)
-
-    try:
-        # Download the zip file
-        print(f"Downloading {accession} from NCBI...")
-        response = requests.get(url, stream=True)
-        response.raise_for_status()
-        
-        with open(temp_zip, 'wb') as f:
-            for chunk in response.iter_content(chunk_size=8192):
-                f.write(chunk)
-        
-        # Extract the zip file
-        print(f"Extracting {accession}...")
-        with zipfile.ZipFile(temp_zip, 'r') as zip_ref:
-            zip_ref.extractall(temp_extract_dir)
-        
-        # Create the cache directory structure
-        os.makedirs(cache_data_dir, exist_ok=True)
-        
-        # Move the accession directory to the flattened location
-        if os.path.exists(accession_cache_dir):
-            shutil.rmtree(accession_cache_dir)
-
-        # Find the nested accession directory
-        nested_accession_dir = os.path.join(temp_extract_dir, "ncbi_dataset", "data", accession)
-        if os.path.exists(nested_accession_dir):
-            shutil.move(nested_accession_dir, accession_cache_dir)
-        else:
-            raise FileNotFoundError(f"Expected directory structure not found for {accession}")
-       
-        # Move the *.fna file to genomic.fna
-        rename_genomic_file(accession_cache_dir)
- 
-        # Copy metadata files if they exist
-        metadata_files = ["assembly_data_report.jsonl", "dataset_catalog.json"]
-        for metadata_file in metadata_files:
-            src_path = os.path.join(temp_extract_dir, "ncbi_dataset", "data", metadata_file)
-            dst_path = os.path.join(cache_data_dir, metadata_file)
-            if os.path.exists(src_path):
-                shutil.copy2(src_path, dst_path)
-        
-        print(f"Successfully cached {accession}")
-        return accession_cache_dir
-        
-    except Exception as e:
-        # Clean up on failure
-        if os.path.exists(temp_zip):
-            os.remove(temp_zip)
-        if os.path.exists(temp_extract_dir):
-            shutil.rmtree(temp_extract_dir, ignore_errors=True)
-        if os.path.exists(accession_cache_dir):
-            shutil.rmtree(accession_cache_dir, ignore_errors=True)
-        raise e
-    
-    finally:
-        # Clean up temporary files
-        if os.path.exists(temp_zip):
-            os.remove(temp_zip)
-        if os.path.exists(temp_extract_dir):
-            shutil.rmtree(temp_extract_dir, ignore_errors=True)
+    cache_data_dir.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix=".ncbi-", dir=cache_data_dir) as work:
+        temporary = Path(work)
+        if missing:
+            for filename, staged in stage_dataset(accession, missing, temporary).items():
+                cache_file(staged, accession_dir / filename)
+            for filename in METADATA_FILES:
+                staged = temporary / filename
+                if staged.is_file():
+                    cache_file(staged, cache_data_dir / filename)
+        if not is_cached(feature_table):
+            cache_feature_table(accession, feature_table, temporary)
+    return str(accession_dir)
 
 
 def print_status(message: str, level: str = "INFO"):
@@ -172,7 +185,7 @@ def print_status(message: str, level: str = "INFO"):
 
 def process_accession(accession: str, output_dir: str, delay: float = 1.0):
     """
-    Process a single accession by downloading and extracting all file types.
+    Process a single accession by downloading missing assembly files.
     
     Args:
         accession: The NCBI genome accession
@@ -185,7 +198,6 @@ def process_accession(accession: str, output_dir: str, delay: float = 1.0):
     try:
         print_status(f"Processing: {accession}", "INFO")
         
-        # Use the coral/ncbi/download.py module
         cache_dir = download_and_extract_by_accession(accession, output_dir)
         
         if cache_dir and os.path.exists(cache_dir):
@@ -279,7 +291,7 @@ def process_single_accession(accession: str, output_dir: str, delay: float = 1.0
 def main():
     """Main function to handle command line arguments and execute downloads."""
     parser = argparse.ArgumentParser(
-        description="Download NCBI genome datasets using the coral/ncbi/download.py module",
+        description="Download NCBI genome files and feature tables",
         add_help=False  # We'll handle help manually to match the bash script
     )
     
