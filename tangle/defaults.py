@@ -124,6 +124,25 @@ class Defaults(PathDefaultsBase):
     def ncbi_genome_fna(genome_accession):
         return Defaults.ncbi_genome_fna_path(genome_accession)
 
+    @maybe_gzipped
+    @staticmethod
+    def ncbi_genome_rna_path(genome_accession):
+        return Defaults.ncbi_genome_dir(genome_accession) / "rna.fna"
+
+    @validate_path_exists
+    @staticmethod
+    def ncbi_genome_rna(genome_accession):
+        return Defaults.ncbi_genome_rna_path(genome_accession)
+
+    @staticmethod
+    def ncbi_genome_feature_table_path(genome_accession):
+        return Defaults.ncbi_genome_dir(genome_accession) / "feature_table.txt.gz"
+
+    @validate_path_exists
+    @staticmethod
+    def ncbi_genome_feature_table(genome_accession):
+        return Defaults.ncbi_genome_feature_table_path(genome_accession)
+
     @staticmethod
     def kegg_module_list_tsv():
         return Defaults.tangle_dir() / "kegg_modules.tsv"
