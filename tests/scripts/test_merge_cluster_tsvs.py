@@ -29,6 +29,8 @@ class TestRegionAccessions(unittest.TestCase):
             "p_PF00531.bad_1_1", "p_PF00531_1", "p_PF00531_01_1",
             "p_PF00531_0_1", "p_PF00531_2_1", "p_PF00531_1_1_domain_",
             "p_PF00531_1_1_domain_0", "p_PF00531_1_1_domain_2", "p_PF00531_1_1 ",
+            "p_PF00531_1_1_merged", "p_PF00531_1_1_domain_2_merged",
+            "p_PF00531_1_1_domain_1_merged_merged",
             "p x_PF00531_1_1",
         ):
             with self.subTest(identifier=identifier), self.assertRaises(ValueError):
@@ -69,6 +71,19 @@ class TestDomainClusterTsvs(unittest.TestCase):
             self.output.read_text(),
             f"{TYPED_DOMAIN_HEADER}\n{first}\tXP_015769700.1\tDD\n{first}\tXP_015769700.1\tDD\n"
             f"{last}\tprotein_with_underscores\tDD\n",
+        )
+
+    def test_create_preserves_merged_domain_accessions(self):
+        merged = "KAJ7358642.1_PF00069_1_4_domain_1_merged"
+        standalone = "other_protein_PF00069_1_4_domain_1"
+        source = self.input("pk_cluster.tsv", f"{merged}\t{merged}\n{merged}\t{standalone}\n")
+        result = self.create(source, self.output)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            self.output.read_text(),
+            f"{TYPED_DOMAIN_HEADER}\n"
+            f"{merged}\t{merged}\tKAJ7358642.1\tDD\n"
+            f"{merged}\t{standalone}\tother_protein\tDD\n",
         )
 
     def test_create_from_empty_input(self):

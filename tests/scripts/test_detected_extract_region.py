@@ -16,7 +16,7 @@ class TestDetectedExtractRegionScript(unittest.TestCase):
         self.script = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.script)
 
-    def detected_row(self, accession, pfam, start, end):
+    def detected_row(self, accession, pfam, start, end, hmm_start=None, hmm_end=None):
         return dict(
             detection_type="sequence",
             detection_method="hmm",
@@ -29,6 +29,8 @@ class TestDetectedExtractRegionScript(unittest.TestCase):
             target_type="protein",
             query_start=start,
             query_end=end,
+            target_start=hmm_start,
+            target_end=hmm_end,
         )
 
     def test_finds_exact_and_versioned_matches_and_removes_duplicate_rows(self):
@@ -308,6 +310,71 @@ class TestDetectedExtractRegionScript(unittest.TestCase):
                     ])
                 self.assertEqual(error.exception.code, 2)
                 self.assertIn("cannot be combined", stderr.getvalue())
+
+    def test_main_replaces_merged_fragments_and_keeps_standalone_domains(self):
+        with tempfile.TemporaryDirectory() as tmpd:
+            fasta = os.path.join(tmpd, "input.faa")
+            tsv = os.path.join(tmpd, "matches.tsv")
+            output = os.path.join(tmpd, "output.faa")
+            with open(fasta, "w", encoding="utf-8") as stream:
+                stream.write(">p\nABCDEFGHIJKLMNOPQRST\n")
+            first_fragment = self.detected_row("p", "PF01335.7", 6, 7, 1, 30)
+            DetectedTable.write_tsv(tsv, [
+                self.detected_row("p", "PF01335.7", 15, 17, 62, 90),
+                first_fragment,
+                self.detected_row("p", "PF01335.7", 1, 3, 1, 90),
+                first_fragment,
+                self.detected_row("p", "PF01335.7", 10, 12, 21, 56),
+                self.detected_row("p", "PF013350", 8, 9, 31, 40),
+            ])
+            args = [fasta, tsv, "PF01335", "1", "4", output, "--domain-only", "--merge"]
+            self.assertEqual(self.script.main(args + [
+                "--max-protein-insertion", "2", "--max-hmm-gap", "5",
+                "--max-hmm-overlap", "10",
+            ]), 0)
+            with open(output, encoding="utf-8") as stream:
+                self.assertEqual(stream.read(),
+                    ">p_PF01335_1_4_domain_1\nABC\n"
+                    ">p_PF01335_1_4_domain_2_merged\nFGHIJKLMNOPQ\n")
+
+            self.assertEqual(self.script.main(args + ["--max-protein-insertion", "1"]), 0)
+            with open(output, encoding="utf-8") as stream:
+                self.assertEqual(stream.read(),
+                    ">p_PF01335_1_4_domain_1\nABC\n"
+                    ">p_PF01335_1_4_domain_2\nFG\n"
+                    ">p_PF01335_1_4_domain_3\nJKL\n"
+                    ">p_PF01335_1_4_domain_4\nOPQ\n")
+
+    def test_merge_thresholds(self):
+        for insertion, gap, accepted in [
+            (1, -10, True), (150, 5, True), (60, 0, True),
+            (-1, 0, False), (0, 0, False), (151, 0, False),
+            (60, -11, False), (60, 6, False), (60, -100, False),
+        ]:
+            matches = {(1, 100): {(1, 100)}, (101 + insertion, 300): {(101 + gap, 260)}}
+            with self.subTest(insertion=insertion, gap=gap):
+                expected = ([(1, (1, 300), True)] if accepted else
+                            [(1, (1, 100), False), (2, (101 + insertion, 300), False)])
+                self.assertEqual(list(self.script.merge_regions(matches, 150, 5, 10)), expected)
+
+    def test_merge_skips_missing_and_conflicting_hmm_coordinates(self):
+        for middle in [{(None, None)}, {(21, 40), (22, 40)}]:
+            matches = {(1, 10): {(1, 20)}, (12, 20): middle, (22, 30): {(41, 60)}}
+            with self.subTest(middle=middle):
+                self.assertEqual(list(self.script.merge_regions(matches, 150, 5, 10)),
+                                 [(1, (1, 10), False), (2, (12, 20), False),
+                                  (3, (22, 30), False)])
+
+    def test_merge_requires_domain_only_and_nonnegative_limits(self):
+        args = ["in.faa", "in.tsv", "PF01335", "1", "4", "out.faa", "--merge"]
+        for options, error in [
+            ([], "--merge requires --domain-only"),
+            (["--domain-only", "--max-hmm-overlap", "-1"], "must be nonnegative"),
+        ]:
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit):
+                self.script.main(args + options)
+            self.assertIn(error, stderr.getvalue())
 
     def test_main_domain_only_with_offsets(self):
         with tempfile.TemporaryDirectory() as tmpd:

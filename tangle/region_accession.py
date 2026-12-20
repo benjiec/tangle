@@ -8,7 +8,7 @@ POSITIVE_INTEGER = r"[1-9][0-9]*"
 REGION_ACCESSION = re.compile(
     rf"(?P<protein>\S+)_(?P<pfam>{PFAM_PATTERN})"
     rf"_(?P<minimum>{POSITIVE_INTEGER})_(?P<maximum>{POSITIVE_INTEGER})"
-    rf"(?:_domain_(?P<domain>{POSITIVE_INTEGER}))?"
+    rf"(?:_domain_(?P<domain>{POSITIVE_INTEGER})(?:_merged)?)?"
 )
 
 
