@@ -2,7 +2,7 @@
 
 For unrooted trees the top node is a display convention. Support and length
 refer to the edge to the parent. IDs identify descendant sets within a domain
-type. Run once per domain type in separate output directories.
+type. Use separate prefixes or directories for different domain types.
 """
 import argparse
 import csv
@@ -16,8 +16,7 @@ from tempfile import TemporaryDirectory
 from Bio import Phylo
 from Bio.Phylo.NewickIO import NewickError
 
-NODES = "domain_tree_nodes.tsv"
-MEMBERS = "domain_tree_members.tsv"
+DEFAULT_PREFIX = "domain_tree"
 NODE_FIELDS = ["Domain Type", "Node ID", "Parent Node ID", "Leaf Count",
                "SH-aLRT Support", "Bootstrap Support", "Branch Length"]
 MEMBER_FIELDS = ["Domain Type", "Node ID", "Domain Accession"]
@@ -66,7 +65,11 @@ def supports(node, fields):
     return scores.get("sh", ""), scores.get("boot", "")
 
 
-def export(report, domain, output):
+def export(report, domain, output, output_prefix=DEFAULT_PREFIX):
+    if not output_prefix.strip() or Path(output_prefix).name != output_prefix:
+        raise ValueError("Expected a nonempty filename prefix without a directory")
+    nodes_file = f"{output_prefix}_nodes.tsv"
+    members_file = f"{output_prefix}_members.tsv"
     domain = domain.strip()
     if not domain or any(c in domain for c in "\t\r\n"):
         raise ValueError("Expected a nonempty single-line domain type")
@@ -89,7 +92,7 @@ def export(report, domain, output):
     # Stage both files so validation failures leave previous exports intact.
     with TemporaryDirectory(dir=output) as tmp:
         stage = Path(tmp)
-        with (stage / MEMBERS).open("w", newline="", encoding="utf-8") as f:
+        with (stage / members_file).open("w", newline="", encoding="utf-8") as f:
             writer = csv.writer(f, delimiter="\t", lineterminator="\n")
             writer.writerow(MEMBER_FIELDS)
             for node in reversed(order):
@@ -110,7 +113,7 @@ def export(report, domain, output):
                 total += len(leaves)
         if len(set(ids.values())) != len(ids) or sizes[root] != len(seen):
             raise ValueError("Inconsistent node IDs or root membership")
-        with (stage / NODES).open("w", newline="", encoding="utf-8") as f:
+        with (stage / nodes_file).open("w", newline="", encoding="utf-8") as f:
             writer = csv.writer(f, delimiter="\t", lineterminator="\n")
             writer.writerow(NODE_FIELDS)
             for node in order:
@@ -120,7 +123,7 @@ def export(report, domain, output):
                 sh, boot = ("", "") if node is root else supports(node, fields)
                 writer.writerow((domain, ids[node], ids[parents[node]], sizes[node],
                                  sh, boot, None if node is root else length))
-        for name in (NODES, MEMBERS):
+        for name in (nodes_file, members_file):
             (stage / name).replace(output / name)
     return len(seen), len(order), total
 
@@ -131,10 +134,12 @@ def main():
     parser.add_argument("--domain-type", required=True)
     parser.add_argument("--output-dir", type=Path, default=Path("."),
                         help="Directory for both TSVs. Existing exports are replaced.")
+    parser.add_argument("--output-prefix", default=DEFAULT_PREFIX,
+                        help="Prefix for _nodes.tsv and _members.tsv (default: %(default)s)")
     args = parser.parse_args()
     try:
         leaves, nodes, rows = export(args.report.read_text(encoding="utf-8"),
-                                    args.domain_type, args.output_dir)
+                                    args.domain_type, args.output_dir, args.output_prefix)
     except (OSError, ValueError, NewickError) as exc:
         parser.error(str(exc))
     print(f"{args.domain_type}  {leaves} leaves, {nodes} nodes, {rows} memberships")

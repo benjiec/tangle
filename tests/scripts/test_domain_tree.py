@@ -8,7 +8,10 @@ import unittest
 from Bio import Phylo
 from Bio.Phylo.NewickIO import NewickError
 
-from scripts.domain_tree import export, NODES, MEMBERS
+from scripts.domain_tree import export
+
+NODES = "domain_tree_nodes.tsv"
+MEMBERS = "domain_tree_members.tsv"
 
 DED = Path(__file__).resolve().parents[3] / "coral" / "notes" / "ded"
 
@@ -101,6 +104,18 @@ class ExportTest(unittest.TestCase):
 
     def test_no_support(self):
         self.check_tree("Tree in newick format:\n((A,B),\nC);")
+
+    def test_custom_prefix(self):
+        text = report("(A,B);")
+        self.check_tree(text)
+        export(text, "DED", self.out, output_prefix="ded.rep")
+        for default, custom in [(NODES, "ded.rep_nodes.tsv"), (MEMBERS, "ded.rep_members.tsv")]:
+            self.assertEqual((self.out / default).read_bytes(), (self.out / custom).read_bytes())
+
+    def test_invalid_prefix(self):
+        for prefix in ("", " ", "../ded", "dir/ded"):
+            with self.subTest(prefix=prefix), self.assertRaises(ValueError):
+                export(report("(A,B);"), "DED", self.out, output_prefix=prefix)
 
     def test_invalid_does_not_replace_previous_export(self):
         self.check_tree(report("(A,B);"))
