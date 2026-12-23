@@ -10,13 +10,13 @@ SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "fasta-unique-sequenc
 
 class TestFastaUniqueSequencesScript(unittest.TestCase):
 
-    def run_script(self, fasta_text):
+    def run_script(self, fasta_text, *options):
         with tempfile.TemporaryDirectory() as tmpd:
             input_fasta = Path(tmpd) / "input.faa"
             output_fasta = Path(tmpd) / "unique.faa"
             input_fasta.write_text(fasta_text, encoding="utf-8")
             result = subprocess.run(
-                [sys.executable, SCRIPT, input_fasta, output_fasta],
+                [sys.executable, SCRIPT, *options, input_fasta, output_fasta],
                 capture_output=True, text=True,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -42,3 +42,20 @@ class TestFastaUniqueSequencesScript(unittest.TestCase):
 
     def test_writes_empty_fasta_for_empty_input(self):
         self.assertEqual(self.run_script(""), "")
+
+    def test_accession_mode_keeps_first_record_per_accession(self):
+        fasta = (
+            ">first original description\nMSE\nQ\n"
+            ">first different description\nAAAA\n"
+            ">second\nMSEQ\n"
+            ">third\nAAAA\n"
+            ">first\nMSEQ\n"
+        )
+        self.assertEqual(
+            self.run_script(fasta, "--by-accession-only"),
+            ">first\nMSEQ\n>second\nMSEQ\n>third\nAAAA\n",
+        )
+        self.assertEqual(self.run_script(fasta), ">first\nMSEQ\n>first\nAAAA\n")
+
+    def test_accession_mode_writes_empty_fasta_for_empty_input(self):
+        self.assertEqual(self.run_script("", "--by-accession-only"), "")

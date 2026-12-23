@@ -112,6 +112,94 @@ class ExportTest(unittest.TestCase):
         for default, custom in [(NODES, "ded.rep_nodes.tsv"), (MEMBERS, "ded.rep_members.tsv")]:
             self.assertEqual((self.out / default).read_bytes(), (self.out / custom).read_bytes())
 
+    def test_expand_clusters(self):
+        text = report("((A:0.1,B:0.2)90:0.3,C:0.4);")
+        self.check_tree(text)
+        original_nodes = rows(self.out / NODES)
+        expected = {
+            frozenset("A"): ["A", "a1", "a2"],
+            frozenset("B"): ["B"],
+            frozenset("C"): ["C", "c1"],
+            frozenset("AB"): ["A", "B", "a1", "a2"],
+            frozenset("ABC"): ["A", "B", "C", "a1", "a2", "c1"],
+        }
+        original_members = defaultdict(set)
+        for row in rows(self.out / MEMBERS):
+            original_members[row["Node ID"]].add(row["Domain Accession"])
+
+        pairs = [("A", "a2"), ("B", "B"), ("C", "c1"), ("A", "a1"), ("A", "a2")]
+        raw = "\n".join("\t".join(pair) for pair in pairs) + "\n"
+        header = "Cluster Repr\tCluster Member"
+        typed = header + "\tProtein Accession\tDomain Type\n"
+        typed += "A\ta1\tother\tCARD\nD\tD\tD\tCARD\n"
+        typed += "".join(f"{rep}\t{member}\t{member}\tDED\n" for rep, member in reversed(pairs))
+        path = self.out / "clusters.tsv"
+        for cluster_tsv in (raw, header + "\n" + raw, typed):
+            with self.subTest(cluster_tsv=cluster_tsv):
+                path.write_text(cluster_tsv, encoding="utf-8")
+                counts = export(text, "DED", self.out, cluster_tsv=path)
+                self.assertEqual(counts, (6, 5, 16))
+                expanded = defaultdict(list)
+                for row in rows(self.out / MEMBERS):
+                    self.assertEqual(row["Domain Type"], "DED")
+                    expanded[row["Node ID"]].append(row["Domain Accession"])
+                self.assertEqual(set(expanded), set(original_members))
+                expected_nodes = []
+                for original in original_nodes:
+                    node_id = original["Node ID"]
+                    members = expected[frozenset(original_members[node_id])]
+                    self.assertEqual(expanded[node_id], members)
+                    expected_nodes.append({**original, "Leaf Count": str(len(members))})
+                self.assertEqual(rows(self.out / NODES), expected_nodes)
+
+    def test_singleton_clusters_match_unexpanded_export(self):
+        text = report("(A,B);")
+        counts = export(text, "DED", self.out)
+        original = [(self.out / name).read_bytes() for name in (NODES, MEMBERS)]
+        path = self.out / "clusters.tsv"
+        path.write_bytes(b"\xef\xbb\xbfRepresentative\tMembers\r\n\r\nB\tB\r\nA\tA")
+        self.assertEqual(export(text, "DED", self.out, cluster_tsv=path), counts)
+        self.assertEqual([(self.out / name).read_bytes() for name in (NODES, MEMBERS)], original)
+
+    def test_invalid_clusters_do_not_replace_previous_export(self):
+        text = report("(A,B);")
+        export(text, "DED", self.out)
+        original = [(self.out / name).read_bytes() for name in (NODES, MEMBERS)]
+        path = self.out / "clusters.tsv"
+        for data, error in [
+            ("", "missing representatives"),
+            ("A\tA\n", "missing representatives.*B"),
+            ("A\tA\nB\tB\nC\tC\n", "extra representatives.*C"),
+            ("A\tx\nB\tx\n", "member 'x' belongs to both"),
+            ("A\tB\nB\tB\n", "member 'B' belongs to both"),
+            ("A\tA\nB\n", r"clusters\.tsv:2: expected 2"),
+            ("A\tA\tthird\n", r"clusters\.tsv:1: expected 2"),
+            ("A\tA\nB\t \n", r"clusters\.tsv:2: expected 2"),
+            ("\tA\n", r"clusters\.tsv:1: expected 2"),
+        ]:
+            with self.subTest(data=data):
+                path.write_text(data, encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, error):
+                    export(text, "DED", self.out, cluster_tsv=path)
+                self.assertEqual([(self.out / name).read_bytes() for name in (NODES, MEMBERS)], original)
+
+    @unittest.skipUnless((DED / "domain_tree.iqtree").exists()
+                         and (DED / "domain_cluster.tsv").exists(), "Local DED files absent")
+    def test_ded_cluster_export(self):
+        path = DED / "domain_cluster.tsv"
+        expected = {row["Cluster Member"] for row in rows(path) if row["Domain Type"] == "DED"}
+        counts = export((DED / "domain_tree.iqtree").read_text(encoding="utf-8"),
+                        "DED", self.out, cluster_tsv=path)
+        nodes = rows(self.out / NODES)
+        root = next(row for row in nodes if not row["Parent Node ID"])
+        members = defaultdict(set)
+        for row in rows(self.out / MEMBERS):
+            members[row["Node ID"]].add(row["Domain Accession"])
+        self.assertEqual(members[root["Node ID"]], expected)
+        self.assertEqual(counts, (len(expected), len(nodes), sum(map(len, members.values()))))
+        for row in nodes:
+            self.assertEqual(int(row["Leaf Count"]), len(members[row["Node ID"]]))
+
     def test_invalid_prefix(self):
         for prefix in ("", " ", "../ded", "dir/ded"):
             with self.subTest(prefix=prefix), self.assertRaises(ValueError):
