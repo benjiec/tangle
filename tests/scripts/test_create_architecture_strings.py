@@ -56,11 +56,11 @@ class TestCreateArchitectureStrings(unittest.TestCase):
                                    ("003", "db", "PF00001.3", 21, 80),
                                    ("004", "db", "PF00001.3", 20, 81)])
         self.assertEqual(self.architectures(), [
-            ("002", "[L]-DomainName|100"), ("001", "DomainName-[T]|100"),
-            ("003", "[L]-DomainName-[T]|100"), ("004", "DomainName|100"),
+            ("002", "[L]-DomainName"), ("001", "DomainName-[T]"),
+            ("003", "[L]-DomainName-[T]"), ("004", "DomainName"),
         ])
         self.assertEqual(self.architectures("--terminal-gap", "19"), [
-            (accession, "[L]-DomainName-[T]|100") for accession in ("002", "001", "003", "004")
+            (accession, "[L]-DomainName-[T]") for accession in ("002", "001", "003", "004")
         ])
 
     def test_overlap_order_name_fallbacks_and_database_join(self):
@@ -73,8 +73,8 @@ class TestCreateArchitectureStrings(unittest.TestCase):
                                    ("A", "db1", "PF00001.3", 12, 35),
                                    ("A", "unlisted", "PF00002", 1, 110)])
         expected = [
-            ("A", "DomainName-PF00003-FallbackName-PF09999-[T]|120"),
-            ("A", "DomainName|20"), ("A", "|50"), ("empty", "|20"),
+            ("A", "DomainName-PF00003-FallbackName-PF09999-[T]"),
+            ("A", "DomainName"), ("A", ""), ("empty", ""),
         ]
         self.assertEqual(self.architectures(), expected)
         self.write_tsv(self.clans, self.clan_rows)
@@ -93,9 +93,9 @@ class TestCreateArchitectureStrings(unittest.TestCase):
             ("longer-later", "db", "PF00002", 20, 29), ("longer-later", "db", "PF00001", 21, 40),
         ])
         self.assertEqual(self.architectures(), [
-            ("nested", "[L]-DomainName|100"), ("exactly-80", "DomainName-FallbackName|40"),
-            ("above-80", "DomainName|40"), ("below-80", "DomainName-FallbackName|40"),
-            ("longer-later", "[L]-DomainName|50"),
+            ("nested", "[L]-DomainName"), ("exactly-80", "DomainName-FallbackName"),
+            ("above-80", "DomainName"), ("below-80", "DomainName-FallbackName"),
+            ("longer-later", "[L]-DomainName"),
         ])
 
     def test_equal_length_ties_and_discarded_hits(self):
@@ -106,7 +106,7 @@ class TestCreateArchitectureStrings(unittest.TestCase):
             ("chain", "db", "PF00003", 31, 120), ("chain", "db", "PF00001", 1, 100),
         ])
         self.assertEqual(self.architectures(), [
-            ("tied", "FallbackName-[T]|30"), ("chain", "DomainName-PF00003|120"),
+            ("tied", "FallbackName-[T]"), ("chain", "DomainName-PF00003"),
         ])
 
     def test_repeated_domain_hits_are_retained(self):
@@ -114,7 +114,7 @@ class TestCreateArchitectureStrings(unittest.TestCase):
         self.write_tsv(self.hits, [HIT_HEADER, ("A", "db", "PF00001", 1, 5),
                                    ("A", "db", "PF00001", 16, 20)])
         self.assertEqual(self.architectures("--terminal-gap", "0"), [
-            ("A", "[L]-DomainName-DomainName-[T]|20"),
+            ("A", "[L]-DomainName-DomainName-[T]"),
         ])
 
     def test_hyphens_in_selected_pfam_names_become_underscores(self):
@@ -125,7 +125,7 @@ class TestCreateArchitectureStrings(unittest.TestCase):
         self.write_tsv(self.manifest, [MANIFEST_HEADER, ("A", "db", 60)])
         self.write_tsv(self.hits, [HIT_HEADER, ("A", "db", "PF00001", 21, 25),
                                    ("A", "db", "PF00002", 31, 40)])
-        self.assertEqual(self.architectures(), [("A", "[L]-A_B_C-D_E-[T]|60")])
+        self.assertEqual(self.architectures(), [("A", "[L]-A_B_C-D_E-[T]")])
 
     def test_empty_manifest_writes_header(self):
         self.write_tsv(self.manifest, [MANIFEST_HEADER])

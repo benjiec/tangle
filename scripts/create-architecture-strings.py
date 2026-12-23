@@ -106,7 +106,7 @@ def architecture_string(length, domains, terminal_gap):
         parts.extend(name for _, _, name in domains)
         if length - domains[-1][1] >= terminal_gap:
             parts.append("[T]")
-    return f"{'-'.join(parts)}|{length}"
+    return "-".join(parts)
 
 
 def main(argv=None):
