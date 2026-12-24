@@ -3,8 +3,9 @@
 import argparse
 from collections import defaultdict
 import csv
-from itertools import chain
+from itertools import chain, groupby, islice
 from pathlib import Path
+import re
 
 
 MANIFEST_COLUMNS = ("sequence_accession", "sequence_database", "sequence_length")
@@ -98,12 +99,26 @@ def nonredundant_domains(domains):
     return sorted(kept, key=lambda domain: (domain[0], domain[1]))
 
 
+def collapse_repeats(names):
+    ank_repeat = "Ank[xN]"
+    normalized = (ank_repeat if re.fullmatch(r"Ank_[0-9]+", name) else name for name in names)
+    for name, run in groupby(normalized):
+        if name == ank_repeat:
+            yield name
+            continue
+        first_three = list(islice(run, 3))
+        if len(first_three) == 3:
+            yield f"{name}[xN]"
+        else:
+            yield from first_three
+
+
 def architecture_string(length, domains, terminal_gap):
     parts = []
     if domains:
         if domains[0][0] - 1 >= terminal_gap:
             parts.append("[L]")
-        parts.extend(name for _, _, name in domains)
+        parts.extend(collapse_repeats(name for _, _, name in domains))
         if length - domains[-1][1] >= terminal_gap:
             parts.append("[T]")
     return "-".join(parts)

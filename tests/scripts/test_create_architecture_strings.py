@@ -127,6 +127,31 @@ class TestCreateArchitectureStrings(unittest.TestCase):
                                    ("A", "db", "PF00002", 31, 40)])
         self.assertEqual(self.architectures(), [("A", "[L]-A_B_C-D_E-[T]")])
 
+    def test_consecutive_domain_runs_collapse_at_three(self):
+        self.write_tsv(self.manifest, [MANIFEST_HEADER, ("A", "db", 100)])
+        cases = [
+            ([1, 1, 1], "DomainName[xN]-[T]"),
+            ([1, 1, 1, 1], "DomainName[xN]-[T]"),
+            ([1, 1, 2, 1], "DomainName-DomainName-FallbackName-DomainName-[T]"),
+        ]
+        for domains, expected in cases:
+            with self.subTest(domains=domains):
+                hits = [("A", "db", f"PF{domain:05d}", start, start + 3)
+                        for start, domain in zip(range(1, 21, 5), domains)]
+                self.write_tsv(self.hits, [HIT_HEADER, *hits])
+                self.assertEqual(self.architectures(), [("A", expected)])
+
+    def test_numbered_ank_variants_collapse_only_within_runs(self):
+        self.write_tsv(self.clans, [CLANS_HEADER, *self.clan_rows,
+                                    ("PF00004", "", "", "Ank_2", "Description"),
+                                    ("PF00005", "", "Ank_10", "", "Description")])
+        self.write_tsv(self.manifest, [MANIFEST_HEADER, ("A", "db", 100)])
+        self.write_tsv(self.hits, [
+            HIT_HEADER, ("A", "db", "PF00004", 21, 30), ("A", "db", "PF00005", 31, 40),
+            ("A", "db", "PF00001", 41, 50), ("A", "db", "PF00005", 51, 60),
+        ])
+        self.assertEqual(self.architectures(), [("A", "[L]-Ank[xN]-DomainName-Ank[xN]-[T]")])
+
     def test_empty_manifest_writes_header(self):
         self.write_tsv(self.manifest, [MANIFEST_HEADER])
         self.write_tsv(self.hits, [HIT_HEADER])
