@@ -152,6 +152,21 @@ class TestCreateArchitectureStrings(unittest.TestCase):
         ])
         self.assertEqual(self.architectures(), [("A", "[L]-Ank[xN]-DomainName-Ank[xN]-[T]")])
 
+    def test_only_numbered_lrr_variants_collapse_within_runs(self):
+        names = ("LRR_1", "LRR_5", "LRR_8", "LRRCT", "LRRNT", "LRR_FBXL15", "TIR_2")
+        self.write_tsv(self.clans, [CLANS_HEADER, *(
+            (f"PF{index:05d}", "", "", name, "Description")
+            for index, name in enumerate(names, 1)
+        )])
+        self.write_tsv(self.manifest, [MANIFEST_HEADER, ("A", "db", 200)])
+        domains = (1, 2, 3, 3, 3, 7, 3, 4, 4, 5, 6, 2, 7)
+        hits = [("A", "db", f"PF{domain:05d}", start, start + 4)
+                for start, domain in zip(range(21, 21 + 5 * len(domains), 5), domains)]
+        self.write_tsv(self.hits, [HIT_HEADER, *hits])
+        self.assertEqual(self.architectures(), [
+            ("A", "[L]-LRR[xN]-TIR_2-LRR[xN]-LRRCT-LRRCT-LRRNT-LRR_FBXL15-LRR[xN]-TIR_2-[T]"),
+        ])
+
     def test_empty_manifest_writes_header(self):
         self.write_tsv(self.manifest, [MANIFEST_HEADER])
         self.write_tsv(self.hits, [HIT_HEADER])

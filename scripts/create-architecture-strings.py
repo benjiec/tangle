@@ -100,10 +100,9 @@ def nonredundant_domains(domains):
 
 
 def collapse_repeats(names):
-    ank_repeat = "Ank[xN]"
-    normalized = (ank_repeat if re.fullmatch(r"Ank_[0-9]+", name) else name for name in names)
+    normalized = (re.sub(r"^(Ank|LRR)_[0-9]+$", r"\1[xN]", name) for name in names)
     for name, run in groupby(normalized):
-        if name == ank_repeat:
+        if name in ("Ank[xN]", "LRR[xN]"):
             yield name
             continue
         first_three = list(islice(run, 3))
