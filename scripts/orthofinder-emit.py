@@ -27,25 +27,41 @@ def filter_table(input_path, output_path, groups):
 
 
 def emit(results_dir, groups, output_dir, *, with_protein_pairs=False):
-    if output_dir.exists():
-        raise ValueError(f"Output directory already exists: {output_dir}")
-    output_dir.parent.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(prefix=".orthofinder-emit-", dir=output_dir.parent) as temporary:
+    reuse_output = output_dir.is_dir()
+    if not reuse_output and (output_dir.exists() or output_dir.is_symlink()):
+        raise ValueError(f"Output path is not a directory: {output_dir}")
+    filenames = ["gene_tree_members.tsv"]
+    tree_tables = ("gene_trees.tsv", "protein_parent_nodes.tsv")
+    if any((results_dir / filename).exists() for filename in tree_tables):
+        filenames.extend(tree_tables)
+    if with_protein_pairs:
+        filenames.append("protein_pairs.tsv")
+
+    staging_parent = output_dir if reuse_output else output_dir.parent
+    staging_parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix=".orthofinder-emit-", dir=staging_parent) as temporary:
         staged_output = Path(temporary) / "tables"
         staged_output.mkdir()
-        filter_table(results_dir / "gene_tree_members.tsv", staged_output / "gene_tree_members.tsv", groups)
-        if with_protein_pairs:
-            filter_table(results_dir / "protein_pairs.tsv", staged_output / "protein_pairs.tsv", groups)
-        staged_output.rename(output_dir)
+        for filename in filenames:
+            filter_table(results_dir / filename, staged_output / filename, groups)
+        if reuse_output:
+            for filename in filenames:
+                target = output_dir / filename
+                if target.is_dir():
+                    raise ValueError(f"Cannot replace a directory with a filtered TSV: {target}")
+            for filename in filenames:
+                (staged_output / filename).replace(output_dir / filename)
+        else:
+            staged_output.rename(output_dir)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("results_dir", type=Path, help="directory containing the exported TSVs")
     parser.add_argument("groups", help="one orthogroup ID per line, or - for stdin")
-    parser.add_argument("output_dir", type=Path, help="new directory for the filtered TSVs")
+    parser.add_argument("output_dir", type=Path, help="directory to write or replace the filtered TSVs")
     parser.add_argument("--with-protein-pairs", action="store_true",
-                        help="also filter protein_pairs.tsv (default: emit only gene_tree_members.tsv)")
+                        help="also filter protein_pairs.tsv")
     args = parser.parse_args()
 
     try:

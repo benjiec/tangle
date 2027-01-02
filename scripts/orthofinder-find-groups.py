@@ -43,7 +43,7 @@ def main():
         for group in sorted(groups):
             print(group)
         for accession in sorted(missing):
-            print(f"Protein accession not found: {accession}", file=sys.stderr)
+            print(f"Protein accession {accession} not assigned to an OG", file=sys.stderr)
     except (OSError, ValueError, csv.Error) as error:
         parser.exit(1, f"{parser.prog}: {error}\n")
 
